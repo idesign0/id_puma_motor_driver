@@ -19,6 +19,9 @@
 #include <functional>
 
 #include <boost/asio.hpp>
+#include <boost/asio/executor_work_guard.hpp>
+#include <boost/version.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/thread/mutex.hpp>
 #include <boost/thread/thread.hpp>
 
@@ -41,7 +44,7 @@ class AsioDriver : public DriverInterface
   boost::mutex socket_mutex_;
 
 protected:
-  boost::asio::io_service io_service_;
+  boost::asio::io_context io_service_;
 #if BOOST_ASIO_VERSION >= 101200  // Boost 1.66+
   boost::asio::io_context::strand strand_;
 #else
@@ -55,7 +58,9 @@ protected:
 
   void dispatchFrame(const Frame & msg)
   {
-    strand_.post([this, msg] {frame_dispatcher_.dispatch(msg.key(), msg);});  // copies msg
+    // io_context::strand lost its post() and dispatch() members in Boost 1.87; the free function
+    // boost::asio::post(), available since 1.66, takes the strand as its executor and does the same.
+    boost::asio::post(strand_, [this, msg] {frame_dispatcher_.dispatch(msg.key(), msg);});  // copies msg
   }
   void setErrorCode(const boost::system::error_code & error)
   {
@@ -118,8 +123,12 @@ public:
     setNotReady();
 
     if (getState().driver_state == State::open) {
-      io_service_.reset();
-      boost::asio::io_service::work work(io_service_);
+      // io_service::reset() became io_context::restart() in Boost 1.66; the old name went away with
+      // io_service in 1.87.
+      io_service_.restart();
+      // io_service::work was removed in Boost 1.87; make_work_guard, available since 1.66, is the
+      // replacement and keeps run() from returning for exactly as long as the guard lives.
+      auto work = boost::asio::make_work_guard(io_service_);
       setDriverState(State::ready);
 
       boost::thread post_thread([this]()
@@ -130,7 +139,18 @@ public:
       triggerReadSome();
 
       boost::system::error_code ec;
+#if BOOST_VERSION >= 108700
+      // io_context::run(error_code&) was removed in Boost 1.87; run() reports failure by throwing a
+      // system_error instead, so it is caught here to keep this function non-throwing and to keep
+      // the error reaching setErrorCode() exactly as before.
+      try {
+        io_service_.run();
+      } catch (const boost::system::system_error & e) {
+        ec = e.code();
+      }
+#else
       io_service_.run(ec);
+#endif
       setErrorCode(ec);
 
       setNotReady();

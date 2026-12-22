@@ -106,7 +106,12 @@ public:
 
     struct sockaddr_can addr = {};
     addr.can_family = AF_CAN;
-    addr.can_ifindex = ifr.ifr_ifindex;
+    #if defined(__APPLE__)
+      // BSD has no SIOCGIFINDEX and no ifreq::ifr_ifindex; if_nametoindex() is the portable form.
+      addr.can_ifindex = static_cast<int>(if_nametoindex(device.c_str()));
+#else
+      addr.can_ifindex = ifr.ifr_ifindex;
+#endif
 
     ret = connect(s_, (struct sockaddr *)&addr, sizeof(addr));
 
